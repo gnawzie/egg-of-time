@@ -1,0 +1,15 @@
+{
+  "id": "egg-of-time",
+  "name": "Egg of Time",
+  "summary": "Native PC port of Chrono Trigger (Nintendo DS), by static recompilation",
+  "category": "applications",
+  "icon": "https://raw.githubusercontent.com/gnawzie/egg-of-time/main/art/icon-256.png",
+  "note": "Bring your own Chrono Trigger (DS) ROM (.nds). The first start builds the game on the device (a few minutes). Needs python3, which Armada includes.",
+  "install": {
+    "type": "appimage",
+    "releases": "https://api.github.com/repos/gnawzie/egg-of-time/releases?per_page=15",
+    "asset": "^EggOfTime-v[0-9.]+-aarch64\\.AppImage$",
+    "checksum": "^SHA256SUMS$",
+    "filename": "EggOfTime.AppImage"
+  }
+}

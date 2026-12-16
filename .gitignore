@@ -22,3 +22,12 @@ eggoftime.log
 
 # Brainstorming mockups (superpowers)
 .superpowers/
+
+# aarch64/Armada build tooling: fetched deps and build outputs (scripts and the shim are tracked)
+/build-aarch64/
+/dist/
+/arm64/*
+!/arm64/*.sh
+!/arm64/*.py
+!/arm64/README.md
+!/arm64/ffmpeg-shim/
