@@ -71,6 +71,8 @@ static const char *const ROM_SHA1[] = {
 #define ZIG_TARGET "aarch64-macos"
 #elif defined(__APPLE__)
 #define ZIG_TARGET "x86_64-macos"
+#elif defined(__aarch64__)
+#define ZIG_TARGET "aarch64-linux-gnu"
 #else
 #define ZIG_TARGET "x86_64-linux-gnu"
 #endif
@@ -445,7 +447,7 @@ static struct {
     SDL_AtomicInt next, compiled, failed, cancel, done;
     char rom[1024];
     char python[1024], cc[1024]; /* the tools that translate and compile the game's code */
-    int zig;                      /* cc is the kit's Zig: "zig cc", for glibc on x86-64 (or macOS) */
+    int zig;                      /* cc is the kit's Zig: "zig cc", for glibc on Linux or macOS */
 } b;
 
 /* The compiler's command line up to its own arguments, in args; returns how many. */

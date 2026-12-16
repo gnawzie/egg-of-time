@@ -115,9 +115,17 @@ ZIG_FLAGS = ["cc", "-target", ZIG_TARGET, "-g0"]  # runtime/game_build.c, cc_com
 ZIG_LINK = ["-Wl,-undefined,dynamic_lookup"] if MACOS else []  # runtime/game_build.c, build_thread
 
 
-def zig_probe(zig, kit_include, tmp, deps=False):
+def zig_target_of(zig_dir):
+    """The zig target a Zig distribution builds for, from its folder name (zig-aarch64-linux-0.17.1)."""
+    m = re.match(r"zig-([^-]+)-(linux|macos)", os.path.basename(os.path.abspath(zig_dir)))
+    if not m:
+        return None
+    return f"{m.group(1)}-{'macos' if m.group(2) == 'macos' else 'linux-gnu'}"
+
+def zig_probe(zig, kit_include, tmp, deps=False, target=None):
     """Compiles and links a probe game library with zig as runtime/game_build.c does; its header list with deps."""
-    flags = [*ZIG_FLAGS, "-std=c11", "-O1", "-w", "-fwrapv", "-DNDEBUG", "-DEGG_SINGLE_SCREEN=1", "-DRT_GAME_LIB",
+    zig_flags = ["cc", "-target", target, "-g0"] if target else ZIG_FLAGS
+    flags = [*zig_flags, "-std=c11", "-O1", "-w", "-fwrapv", "-DNDEBUG", "-DEGG_SINGLE_SCREEN=1", "-DRT_GAME_LIB",
              "-fPIC", "-Xclang", "-O1", "-I", kit_include]
     probe = os.path.join(tmp, "probe.c")
     with open(probe, "w") as f:
@@ -128,29 +136,35 @@ def zig_probe(zig, kit_include, tmp, deps=False):
         headers = subprocess.run([zig, *flags, "-M", probe], check=True, capture_output=True, text=True, env=env).stdout
     obj = os.path.join(tmp, "probe.o")
     subprocess.run([zig, *flags, "-c", probe, "-o", obj], check=True, env=env)
-    subprocess.run([zig, *ZIG_FLAGS, "-shared", "-o", os.path.join(tmp, "probe.so"), "-nostdlib", *ZIG_LINK, obj],
+    subprocess.run([zig, *zig_flags, "-shared", "-o", os.path.join(tmp, "probe.so"), "-nostdlib", *ZIG_LINK, obj],
                    check=True, env=env)
     return headers
 
 
-def zig_subset(zig_dir, kit_include):
+def zig_subset(zig_dir, kit_include, zig_host=None):
     """Files of Zig (relative paths) needed to compile and link the game library: the executable, the headers the
-    probe reads, and lib/std/std.zig, by which zig finds its lib folder."""
+    probe reads, and lib/std/std.zig, by which zig finds its lib folder. zig_host is the build machine's Zig when
+    packaging for another architecture: its probe reports the kit target's headers, which zig_dir must also hold."""
     zig_dir = os.path.realpath(zig_dir)
+    zig_host = os.path.realpath(zig_host or zig_dir)
+    target = zig_target_of(zig_dir)
     files = {"zig", "LICENSE", os.path.join("lib", "std", "std.zig")}
     if MACOS:  # what zig links macOS code with: its SDKSettings.json and libSystem stubs, not reported by -M
         darwin = os.path.join(zig_dir, "lib", "libc", "darwin")
         files.update(os.path.relpath(f, zig_dir) for f in glob.glob(os.path.join(darwin, "**", "*"), recursive=True)
                      if os.path.isfile(f))
     with tempfile.TemporaryDirectory() as tmp:
-        deps = zig_probe(os.path.join(zig_dir, "zig"), kit_include, tmp, deps=True)
+        deps = zig_probe(os.path.join(zig_host, "zig"), kit_include, tmp, deps=True, target=target)
     for p in re.split(r"(?<!\\)\s+", deps.replace("\\\n", " ")):
         if not p or p.endswith(":"):
             continue
         # zig reports a path under the working directory relative to it (CI's deps/zig-*)
         p = os.path.realpath(p.replace("\\ ", " "))
-        if p.startswith(zig_dir + os.sep):
-            files.add(os.path.relpath(p, zig_dir))
+        if p.startswith(zig_host + os.sep):
+            rel = os.path.relpath(p, zig_host)
+            if not os.path.exists(os.path.join(zig_dir, rel)):
+                sys.exit(f"{rel}: the host Zig reports it, but {zig_dir} does not hold it")
+            files.add(rel)
     if not any(os.path.basename(f) == "setjmp.h" for f in files):
         sys.exit(f"Zig subset lacks setjmp.h: zig did not report it under {zig_dir}")
     return sorted(files)
@@ -262,7 +276,7 @@ Terminal=false
 """
 
 
-def appimage(out, target, tool, runtime, update):
+def appimage(out, target, tool, runtime, update, arch):
     """Packs the release folder as an AppImage, with its update information and .zsync file when update is given."""
     with tempfile.TemporaryDirectory() as tmp:
         appdir = os.path.join(tmp, "EggOfTime.AppDir")
@@ -276,7 +290,7 @@ def appimage(out, target, tool, runtime, update):
             for n in dirs + files:
                 os.chmod(os.path.join(d, n), mode(n, n in dirs))
         # appimagetool is itself an AppImage: extracting it avoids needing FUSE on the build machine.
-        env = dict(os.environ, ARCH="x86_64", APPIMAGE_EXTRACT_AND_RUN="1")
+        env = dict(os.environ, ARCH=arch, APPIMAGE_EXTRACT_AND_RUN="1")
         cmd = [tool, "--no-appstream", "--runtime-file", runtime]
         if update:
             cmd += ["-u", update]
@@ -304,6 +318,7 @@ def main():
     for a in ("llvm", "python-embed", "curl"):
         ap.add_argument("--" + a, required=WINDOWS)
     ap.add_argument("--zig", required=not WINDOWS)
+    ap.add_argument("--zig-host", help="the build machine's Zig, when packaging for another architecture (default: --zig)")
     ap.add_argument("--python", required=MACOS)  # python-build-standalone's install_only folder ("python")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--xdelta")
@@ -382,7 +397,7 @@ def main():
         copy(os.path.join(args.curl, "COPYING.txt"), os.path.join(lic, "curl.txt"))
     else:
         os.chmod(os.path.join(kit, "dsd", "dsd"), 0o755)
-        for rel in zig_subset(args.zig, os.path.join(kit, "include")):
+        for rel in zig_subset(args.zig, os.path.join(kit, "include"), args.zig_host):
             copy(os.path.join(args.zig, rel), os.path.join(kit, "zig", rel))
         os.chmod(os.path.join(kit, "zig", "zig"), 0o755)
         copy(os.path.join(args.zig, "LICENSE"), os.path.join(lic, "zig.txt"))
@@ -390,9 +405,14 @@ def main():
             shutil.copytree(args.python, os.path.join(kit, "python"), symlinks=True)
             for f in glob.glob(os.path.join(kit, "python", "lib", "python3*", "LICENSE.txt")):
                 copy(f, os.path.join(lic, "python.txt"))
-        # The subset alone must do what the player's first start does.
-        with tempfile.TemporaryDirectory() as tmp:
-            zig_probe(os.path.join(kit, "zig", "zig"), os.path.join(kit, "include"), tmp)
+        # The subset alone must do what the player's first start does; a kit for another architecture does not
+        # run here, so its subset cannot be verified on this machine.
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                zig_probe(os.path.join(kit, "zig", "zig"), os.path.join(kit, "include"), tmp,
+                          target=zig_target_of(args.zig))
+        except OSError:
+            print(f"warning: the kit's Zig does not run here; subset not verified on this machine")
     copy(args.dsd_license, os.path.join(lic, "dsd.txt"))
     copy(os.path.join(ROOT, "res", "licenses", "fusion-pixel-font.txt"), os.path.join(lic, "fusion-pixel-font.txt"))
     copy(os.path.join(args.sdl, "LICENSE.txt"), os.path.join(lic, "SDL3.txt"))
@@ -433,7 +453,8 @@ def main():
         print(f"{args.tar}: {os.path.getsize(args.tar) / 1e6:.0f} MB")
     if args.appimage:
         appimage(out, os.path.abspath(args.appimage), os.path.abspath(args.appimagetool),
-                 os.path.abspath(args.appimage_runtime), args.appimage_update)
+                 os.path.abspath(args.appimage_runtime), args.appimage_update,
+                 (zig_target_of(args.zig) or ZIG_TARGET).split("-")[0])
         print(f"{args.appimage}: {os.path.getsize(args.appimage) / 1e6:.0f} MB")
 
 
